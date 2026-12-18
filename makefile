@@ -1,8 +1,10 @@
 
 
 
-CC=C:\WorkSet\Arm\102021.10\bin\arm-none-eabi-gcc
-CPY=C:\WorkSet\Arm\102021.10\bin\arm-none-eabi-objcopy
+CC  := arm-none-eabi-gcc
+AS  := arm-none-eabi-as
+LD  := arm-none-eabi-ld
+CPY := arm-none-eabi-objcopy
 
 OUTPUT_DIR := build
 
@@ -44,4 +46,4 @@ $(OBJ_DIR)/%.o: %.c
 
 # Clean up
 clean:
-	rm -rf $(OBJ_DIR) $(TARGET)
+	-if exist "$(OBJ_DIR)" rmdir /s /q "$(OBJ_DIR)" && if exist "$(TARGET)" del /q /f "$(TARGET)"
