@@ -4,6 +4,7 @@
 #include "Includes\stm32f10x_gpio.h"
 #include "Includes\stm32f10x_usart.h"
 #include "Includes\stm32f10x_rcc.h"
+#include "Includes\stm32f10x_can.h"
 
 
 const char MyStr[8]={'M','a','h','m','o','u','d'};
@@ -121,6 +122,18 @@ void USART1_IRQHandler(void)
     /* Other USART1 interrupts handler can go here ...             */
 }
 
+void CAN_GPIO_Config(void) 
+{
+    RCC->APB2ENR |= RCC_APB2ENR_IOPAEN; // Enable GPIOA clock
+
+    // Configure CAN TX (PA11)
+    GPIOA->CRH &= ~(GPIO_CRH_MODE11 | GPIO_CRH_CNF11);
+    GPIOA->CRH |= (GPIO_CRH_MODE11_1 | GPIO_CRH_CNF11_1); // Output, Alternate Function Push-Pull
+
+    // Configure CAN RX (PA12)
+    GPIOA->CRH &= ~(GPIO_CRH_MODE12 | GPIO_CRH_CNF12);
+    GPIOA->CRH |= (GPIO_CRH_MODE12_0 | GPIO_CRH_CNF12_0); // Input, Floating
+}
 
 
 int main(void)
@@ -134,6 +147,47 @@ int main(void)
 	/* Initialize USART1 */
     USART1_Init();
 
+    CAN_GPIO_Config();
+
+    CAN_InitTypeDef Can1_init_struct;
+
+    CAN_FilterInitTypeDef Can1_FilterInit;
+
+    Can1_FilterInit.CAN_FilterMode = CAN_FilterMode_IdMask;
+    Can1_FilterInit.CAN_FilterIdHigh = 0x0000;
+    Can1_FilterInit.CAN_FilterIdLow = 0x0000;
+    Can1_FilterInit.CAN_FilterMaskIdHigh = 0x0000;
+    Can1_FilterInit.CAN_FilterMaskIdLow = 0x0000;
+    Can1_FilterInit.CAN_FilterFIFOAssignment = CAN_Filter_FIFO0;
+    Can1_FilterInit.CAN_FilterNumber = 0;
+    Can1_FilterInit.CAN_FilterActivation = ENABLE;
+
+
+    CanTxMsg can1_txMasage1 , can1_txMasage2;
+
+    can1_txMasage1.StdId = 0x50;
+    can1_txMasage1.IDE = CAN_Id_Standard;
+    can1_txMasage1.RTR = CAN_RTR_Data;
+    can1_txMasage1.DLC = 8;
+    can1_txMasage1.Data[0] = MyStr[0];
+    can1_txMasage1.Data[4] = MyStr[4];
+
+    can1_txMasage2.StdId = 0x51;
+    can1_txMasage2.IDE = CAN_Id_Standard;
+    can1_txMasage2.RTR = CAN_RTR_Data;
+    can1_txMasage2.DLC = 8;
+    can1_txMasage2.Data[1] = MyStr[1];
+    can1_txMasage2.Data[5] = MyStr[5];
+
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);  // Enable CAN1 clock
+    
+    CAN_StructInit(&Can1_init_struct);
+
+    CAN_Init(CAN1, &Can1_init_struct);
+
+    CAN_FilterInit(&Can1_FilterInit);
+
+    CAN_OperatingModeRequest(CAN1 , CAN_OperatingMode_Normal);
 
     while (1)
     {
@@ -141,6 +195,8 @@ int main(void)
             delay_ms(500);
 			FM_Led_Toggle(LED_1);
 			UU_PutString(USART1, "Button Pushed\r\n");
+            CAN_Transmit(CAN1,&can1_txMasage1);
+            CAN_Transmit(CAN1,&can1_txMasage2);
 				
     }
 }
