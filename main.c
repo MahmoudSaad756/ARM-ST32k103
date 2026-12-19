@@ -6,8 +6,7 @@
 #include "Includes\stm32f10x_rcc.h"
 #include "Includes\stm32f10x_can.h"
 
-
-const char MyStr[8]={'M','a','h','m','o','u','d'};
+const char MyStr[8]={0x10,0x20,0x30,0x40,0x50,0x60,0x70,0x80};
 
 #define UART_RX_BUF_SIZE 64
 
@@ -238,6 +237,9 @@ static uint8_t led_get_state(LED_NAME led_name)
 
 static void send_status_line(const char *prefix)
 {
+    RCC_ClocksTypeDef rcc_clocks;
+    RCC_GetClocksFreq(&rcc_clocks);
+
     uart_puts(prefix);
     uart_puts(" LED1=");
     uart_put_uint(led_get_state(LED_1));
@@ -253,6 +255,15 @@ static void send_status_line(const char *prefix)
     uart_put_uint(CAN_GetLSBTransmitErrorCounter(CAN1));
     uart_puts(" CAN_REC=");
     uart_put_uint(CAN_GetReceiveErrorCounter(CAN1));
+    uart_puts(" BTR=0x");
+    uart_put_hex(CAN1->BTR, 8);
+    uart_puts(" PCLK1=");
+    uart_put_uint(rcc_clocks.PCLK1_Frequency / 1000000);
+    uart_puts("M");
+    uart_puts(" PA11=");
+    uart_put_uint(GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_11));
+    uart_puts(" PA12=");
+    uart_put_uint(GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_12));
     uart_puts("\r\n");
 }
 
@@ -364,36 +375,258 @@ static void handle_can_tx_command(const char *args)
     uart_puts("\r\n");
 }
 
-static void handle_can_rx_command(void)
+static uint8_t current_can_mode = CAN_Mode_Normal;
+static void CAN1_Configuration(uint8_t mode);
+void CAN_GPIO_Config(void);
+
+static void check_and_print_can_rx(void)
 {
     CanRxMsg rx_msg = {0};
 
+    /* Auto-recover from Error-Passive state so the receiver can always ACK frames */
+    if (CAN_GetReceiveErrorCounter(CAN1) >= 128)
+    {
+        CAN1_Configuration(current_can_mode);
+    }
+
+    while (CAN_MessagePending(CAN1, CAN_Filter_FIFO0) > 0)
+    {
+        CAN_Receive(CAN1, CAN_Filter_FIFO0, &rx_msg);
+        uart_puts("[CAN_RX] ID=0x");
+        if (rx_msg.IDE == CAN_Id_Standard)
+        {
+            uart_put_hex(rx_msg.StdId, 3);
+            uart_puts(" (STD)");
+        }
+        else
+        {
+            uart_put_hex(rx_msg.ExtId, 8);
+            uart_puts(" (EXT)");
+        }
+        uart_puts(" DLC=");
+        uart_put_uint(rx_msg.DLC);
+        uart_puts(" DATA=");
+        for (uint8_t i = 0; i < rx_msg.DLC && i < 8; i++)
+        {
+            uart_put_hex(rx_msg.Data[i], 2);
+            if (i < (rx_msg.DLC - 1))
+            {
+                UU_PutChar(USART1, ' ');
+            }
+        }
+        uart_puts("\r\n");
+    }
+}
+
+static void handle_can_rx_command(void)
+{
     if (CAN_MessagePending(CAN1, CAN_Filter_FIFO0) == 0)
     {
         uart_puts("OK CAN_RX EMPTY\r\n");
         return;
     }
 
-    CAN_Receive(CAN1, CAN_Filter_FIFO0, &rx_msg);
-    uart_puts("OK CAN_RX ID=0x");
-    if (rx_msg.IDE == CAN_Id_Standard)
+    check_and_print_can_rx();
+}
+
+static void CAN1_Configuration(uint8_t mode)
+{
+    CAN_InitTypeDef Can1_init_struct;
+    CAN_FilterInitTypeDef Can1_FilterInit = {0};
+
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);
+
+    CAN_StructInit(&Can1_init_struct);
+    Can1_init_struct.CAN_Mode = mode;
+    Can1_init_struct.CAN_ABOM = ENABLE; // Automatic Bus-Off Management
+    Can1_init_struct.CAN_NART = ENABLE; // Matches CanCase hcan.Init.AutoRetransmission = DISABLE
+
+    /* Reference Working CanCase Project Timing:
+     * System Clock = 72 MHz (HSE 8MHz * 9 PLL)
+     * APB1 Clock = 36 MHz (HCLK / 2)
+     * Prescaler register = 8 (Hardware divisor = 8 + 1 = 9)
+     * Time Quantum: tq = 9 / 36 MHz = 250.0 ns
+     * SyncSeg = 1 tq
+     * BS1 (TSEG1) = 4 tq (CAN_BS1_4tq = 0x03)
+     * BS2 (TSEG2) = 3 tq (CAN_BS2_3tq = 0x02)
+     * Total BLT Cycles = 1 + 4 + 3 = 8 tq
+     * Sampling Point = (1 + 4) / 8 = 5 / 8 = 62.5% (~62%)
+     * SJW = 1 tq (CAN_SJW_1tq = 0x00)
+     * Baud Rate = 36,000,000 / (9 * 8) = 500,000 Bit/s (Exact 500 kBaud, 0.00% error)
+     * Hardware BTR Register = 0x00230008
+     */
+    Can1_init_struct.CAN_Prescaler = 8;
+    Can1_init_struct.CAN_BS1 = CAN_BS1_4tq;
+    Can1_init_struct.CAN_BS2 = CAN_BS2_3tq;
+    Can1_init_struct.CAN_SJW = CAN_SJW_1tq;
+
+    CAN_Init(CAN1, &Can1_init_struct);
+
+    /* Filter 0: 32-bit ID & Mask set to 0 (Accept-All / Promiscuous) */
+    Can1_FilterInit.CAN_FilterNumber = 0;
+    Can1_FilterInit.CAN_FilterMode = CAN_FilterMode_IdMask;
+    Can1_FilterInit.CAN_FilterScale = CAN_FilterScale_32bit;
+    Can1_FilterInit.CAN_FilterIdHigh = 0x0000;
+    Can1_FilterInit.CAN_FilterIdLow = 0x0000;
+    Can1_FilterInit.CAN_FilterMaskIdHigh = 0x0000;
+    Can1_FilterInit.CAN_FilterMaskIdLow = 0x0000;
+    Can1_FilterInit.CAN_FilterFIFOAssignment = CAN_Filter_FIFO0;
+    Can1_FilterInit.CAN_FilterActivation = ENABLE;
+    CAN_FilterInit(&Can1_FilterInit);
+
+    CAN_OperatingModeRequest(CAN1, CAN_OperatingMode_Normal);
+    current_can_mode = mode;
+}
+
+static void handle_can_mode_command(const char *args)
+{
+    char mode_tok[16];
+    next_token(args, mode_tok, sizeof(mode_tok));
+
+    if (str_eq_ci(mode_tok, "LOOP") || str_eq_ci(mode_tok, "LOOPBACK"))
     {
-        uart_put_hex(rx_msg.StdId, 3);
-        uart_puts(" IDE=STD");
+        CAN1_Configuration(CAN_Mode_LoopBack);
+        uart_puts("OK CAN_MODE=LOOPBACK (Self-test active, internal loop)\r\n");
+    }
+    else if (str_eq_ci(mode_tok, "NORMAL"))
+    {
+        CAN1_Configuration(CAN_Mode_Normal);
+        uart_puts("OK CAN_MODE=NORMAL (Physical bus active on PA11/PA12)\r\n");
     }
     else
     {
-        uart_put_hex(rx_msg.ExtId, 8);
-        uart_puts(" IDE=EXT");
+        uart_puts("ERR USAGE: CANMODE <NORMAL|LOOPBACK>\r\n");
     }
-    uart_puts(" DLC=");
-    uart_put_uint(rx_msg.DLC);
-    uart_puts(" DATA=");
-    for (uint8_t i = 0; i < rx_msg.DLC && i < 8; i++)
-    {
-        uart_put_hex(rx_msg.Data[i], 2);
-    }
+}
+
+static void handle_can_test_command(void)
+{
+    CanTxMsg test_msg = {0};
+    uint8_t mbox;
+
+    /* Flush any pending mailboxes so CANTEST always has a free mailbox */
+    CAN_CancelTransmit(CAN1, 0);
+    CAN_CancelTransmit(CAN1, 1);
+    CAN_CancelTransmit(CAN1, 2);
+
+    test_msg.StdId = 0x123;
+    test_msg.IDE = CAN_Id_Standard;
+    test_msg.RTR = CAN_RTR_Data;
+    test_msg.DLC = 4;
+    test_msg.Data[0] = 0xDE;
+    test_msg.Data[1] = 0xAD;
+    test_msg.Data[2] = 0xBE;
+    test_msg.Data[3] = 0xEF;
+
+    mbox = CAN_Transmit(CAN1, &test_msg);
+
+    delay_ms(10);
+
+    uint32_t tsr = CAN1->TSR;
+    uint8_t txok = (tsr & (CAN_TSR_TXOK0 | CAN_TSR_TXOK1 | CAN_TSR_TXOK2)) ? 1 : 0;
+    uint8_t terr = (tsr & (CAN_TSR_TERR0 | CAN_TSR_TERR1 | CAN_TSR_TERR2)) ? 1 : 0;
+
+    uart_puts("OK CAN_TEST TX ID=0x123 MBOX=");
+    uart_put_uint(mbox);
+    uart_puts(" TXOK=");
+    uart_put_uint(txok);
+    uart_puts(" TERR=");
+    uart_put_uint(terr);
+    uart_puts(" MODE=");
+    uart_puts((current_can_mode == CAN_Mode_LoopBack) ? "LOOPBACK" : "NORMAL");
+    uart_puts(" TEC=");
+    uart_put_uint(CAN_GetLSBTransmitErrorCounter(CAN1));
+    uart_puts(" REC=");
+    uart_put_uint(CAN_GetReceiveErrorCounter(CAN1));
+    uart_puts(" ERR=0x");
+    uart_put_hex(CAN_GetLastErrorCode(CAN1), 2);
     uart_puts("\r\n");
+
+    check_and_print_can_rx();
+}
+
+static void handle_hw_test_command(void)
+{
+    GPIO_InitTypeDef gpio_init;
+    uint8_t read_high, read_low;
+    uint8_t swapped_high, swapped_low;
+
+    uart_puts("--- MCP2551 HARDWARE TRANSCEIVER TEST ---\r\n");
+
+    /* Test A: PA12 is Output TX, PA11 is Input RX */
+    gpio_init.GPIO_Pin = GPIO_Pin_12;
+    gpio_init.GPIO_Speed = GPIO_Speed_50MHz;
+    gpio_init.GPIO_Mode = GPIO_Mode_Out_PP;
+    GPIO_Init(GPIOA, &gpio_init);
+
+    gpio_init.GPIO_Pin = GPIO_Pin_11;
+    gpio_init.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+    GPIO_Init(GPIOA, &gpio_init);
+
+    /* Drive PA12 HIGH (Recessive) -> MCP2551 Pin 4 (RXD) should be HIGH (1) */
+    GPIO_SetBits(GPIOA, GPIO_Pin_12);
+    delay_ms(5);
+    read_high = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_11);
+
+    /* Drive PA12 LOW (Dominant) -> MCP2551 Pin 4 (RXD) should be LOW (0) */
+    GPIO_ResetBits(GPIOA, GPIO_Pin_12);
+    delay_ms(5);
+    read_low = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_11);
+
+    /* Release PA12 back to HIGH */
+    GPIO_SetBits(GPIOA, GPIO_Pin_12);
+
+    uart_puts("Test A (PA12->TXD, PA11<-RXD): TX_HIGH->RX=");
+    uart_put_uint(read_high);
+    uart_puts(" | TX_LOW->RX=");
+    uart_put_uint(read_low);
+    uart_puts("\r\n");
+
+    /* Test B: Check if PA11 and PA12 are physically swapped on breadboard */
+    gpio_init.GPIO_Pin = GPIO_Pin_11;
+    gpio_init.GPIO_Speed = GPIO_Speed_50MHz;
+    gpio_init.GPIO_Mode = GPIO_Mode_Out_PP;
+    GPIO_Init(GPIOA, &gpio_init);
+
+    gpio_init.GPIO_Pin = GPIO_Pin_12;
+    gpio_init.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+    GPIO_Init(GPIOA, &gpio_init);
+
+    /* Drive PA11 HIGH */
+    GPIO_SetBits(GPIOA, GPIO_Pin_11);
+    delay_ms(5);
+    swapped_high = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_12);
+
+    /* Drive PA11 LOW */
+    GPIO_ResetBits(GPIOA, GPIO_Pin_11);
+    delay_ms(5);
+    swapped_low = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_12);
+
+    /* Release PA11 back to HIGH */
+    GPIO_SetBits(GPIOA, GPIO_Pin_11);
+
+    uart_puts("Test B (PA11->TXD, PA12<-RXD): TX_HIGH->RX=");
+    uart_put_uint(swapped_high);
+    uart_puts(" | TX_LOW->RX=");
+    uart_put_uint(swapped_low);
+    uart_puts("\r\n");
+
+    /* Restore CAN GPIO and CAN peripheral */
+    CAN_GPIO_Config();
+    CAN1_Configuration(current_can_mode);
+
+    if (read_high == 1 && read_low == 0)
+    {
+        uart_puts("DIAGNOSIS: >> MCP2551 LOOPBACK WORKING! Transceiver & wiring PA11/PA12 are CORRECT! <<\r\n");
+    }
+    else if (swapped_high == 1 && swapped_low == 0)
+    {
+        uart_puts("DIAGNOSIS: >> PINS ARE SWAPPED! Swap PA11 and PA12 jumper wires on your breadboard! <<\r\n");
+    }
+    else
+    {
+        uart_puts("DIAGNOSIS: >> TRANSCEIVER NOT RESPONDING! Check MCP2551 5V power and Pin 8 (Rs) to GND! <<\r\n");
+    }
 }
 
 static void process_uart_command(void)
@@ -442,7 +675,7 @@ static void process_uart_command(void)
     }
     else if (str_eq_ci(cmd, "HELP"))
     {
-        uart_puts("OK CMDS: PING STATUS LED CAN CANRX HB\r\n");
+        uart_puts("OK CMDS: PING STATUS LED CAN CANRX CANMODE CANTEST HWTEST HB\r\n");
     }
     else if (str_eq_ci(cmd, "STATUS"))
     {
@@ -464,12 +697,18 @@ static void process_uart_command(void)
         else if (str_eq_ci(mode, "OFF") || str_eq_ci(mode, "0"))
         {
             heartbeat_enabled = 0;
-            uart_puts("OK HB=0\r\n");
+            CAN1_Configuration(current_can_mode);
+            uart_puts("OK HB=0 (CAN error counters reset)\r\n");
         }
         else
         {
             uart_puts("ERR INVALID_HB_MODE\r\n");
         }
+    }
+    else if (str_eq_ci(cmd, "CANRESET"))
+    {
+        CAN1_Configuration(current_can_mode);
+        uart_puts("OK CAN_RESET\r\n");
     }
     else if (str_eq_ci(cmd, "CAN"))
     {
@@ -478,6 +717,18 @@ static void process_uart_command(void)
     else if (str_eq_ci(cmd, "CANRX"))
     {
         handle_can_rx_command();
+    }
+    else if (str_eq_ci(cmd, "CANMODE"))
+    {
+        handle_can_mode_command(rest);
+    }
+    else if (str_eq_ci(cmd, "CANTEST"))
+    {
+        handle_can_test_command();
+    }
+    else if (str_eq_ci(cmd, "HWTEST"))
+    {
+        handle_hw_test_command();
     }
     else
     {
@@ -526,21 +777,32 @@ void USART1_IRQHandler(void)
 
 void CAN_GPIO_Config(void) 
 {
-    RCC->APB2ENR |= RCC_APB2ENR_IOPAEN; // Enable GPIOA clock
+    GPIO_InitTypeDef gpio_init;
 
-    // Configure CAN TX (PA11)
-    GPIOA->CRH &= ~(GPIO_CRH_MODE11 | GPIO_CRH_CNF11);
-    GPIOA->CRH |= (GPIO_CRH_MODE11_1 | GPIO_CRH_CNF11_1); // Output, Alternate Function Push-Pull
+    /* Enable GPIOA and AFIO clock */
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_AFIO, ENABLE);
 
-    // Configure CAN RX (PA12)
-    GPIOA->CRH &= ~(GPIO_CRH_MODE12 | GPIO_CRH_CNF12);
-    GPIOA->CRH |= (GPIO_CRH_MODE12_0 | GPIO_CRH_CNF12_0); // Input, Floating
+    /* Disable JTAG-DP to prevent pin conflicts (matches __HAL_AFIO_REMAP_SWJ_NOJTAG in reference project) */
+    GPIO_PinRemapConfig(GPIO_Remap_SWJ_NoJTRST, ENABLE);
+
+    /* Reference CanCase Working Pin Mapping:
+     * PA11 = CAN1_RX (Input Floating, matches HAL_GPIO_Init GPIO_MODE_INPUT / GPIO_NOPULL)
+     * PA12 = CAN1_TX (Alternate Function Push-Pull @ 50MHz)
+     */
+    gpio_init.GPIO_Pin = GPIO_Pin_11;
+    gpio_init.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+    GPIO_Init(GPIOA, &gpio_init);
+
+    gpio_init.GPIO_Pin = GPIO_Pin_12;
+    gpio_init.GPIO_Speed = GPIO_Speed_50MHz;
+    gpio_init.GPIO_Mode = GPIO_Mode_AF_PP;
+    GPIO_Init(GPIOA, &gpio_init);
 }
 
 
 int main(void)
 {
-    // initialize the system frequency @ 56Mhz
+    // initialize the system frequency @ 72Mhz
     SystemInit();
     // Delay initialize
     delay_init();
@@ -552,20 +814,6 @@ int main(void)
     USART1_Init();
 
     CAN_GPIO_Config();
-
-    CAN_InitTypeDef Can1_init_struct;
-
-    CAN_FilterInitTypeDef Can1_FilterInit;
-
-    Can1_FilterInit.CAN_FilterMode = CAN_FilterMode_IdMask;
-    Can1_FilterInit.CAN_FilterIdHigh = 0x0000;
-    Can1_FilterInit.CAN_FilterIdLow = 0x0000;
-    Can1_FilterInit.CAN_FilterMaskIdHigh = 0x0000;
-    Can1_FilterInit.CAN_FilterMaskIdLow = 0x0000;
-    Can1_FilterInit.CAN_FilterFIFOAssignment = CAN_Filter_FIFO0;
-    Can1_FilterInit.CAN_FilterNumber = 0;
-    Can1_FilterInit.CAN_FilterActivation = ENABLE;
-
 
     CanTxMsg can1_txMasage1 = {0}, can1_txMasage2 = {0};
 
@@ -583,31 +831,42 @@ int main(void)
     can1_txMasage2.Data[1] = MyStr[1];
     can1_txMasage2.Data[5] = MyStr[5];
 
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);  // Enable CAN1 clock
-    
-    CAN_StructInit(&Can1_init_struct);
+    // Initialize CAN in Normal Mode with Filter 0 (Accept-All)
+    CAN1_Configuration(CAN_Mode_Normal);
 
-    CAN_Init(CAN1, &Can1_init_struct);
-
-    CAN_FilterInit(&Can1_FilterInit);
-
-    CAN_OperatingModeRequest(CAN1 , CAN_OperatingMode_Normal);
-
-    uart_puts("TELEM STM32F103_READY\r\n");
+    uart_puts("STM32 READY (72MHz SYSCLK / 36MHz APB1 / CAN 500k)\r\n");
 
     while (1)
     {
-        for (uint8_t tick = 0; tick < 50; tick++)
+        // 500 ticks * 10 ms = 5000 ms (5 seconds)
+        for (uint16_t tick = 0; tick < 50; tick++)
         {
             delay_ms(10);
             process_uart_command();
+            check_and_print_can_rx();
         }
 
         if (heartbeat_enabled)
         {
             FM_Led_Toggle(LED_1);
-            CAN_Transmit(CAN1, &can1_txMasage1);
-            CAN_Transmit(CAN1, &can1_txMasage2);
+
+            uint8_t mbox1 = CAN_Transmit(CAN1, &can1_txMasage1);
+            uint8_t mbox2 = CAN_Transmit(CAN1, &can1_txMasage2);
+
+            // uart_puts("TX ID=0x050 MBOX=");
+            // uart_put_uint(mbox1);
+            // uart_puts(" | TX ID=0x051 MBOX=");
+            // uart_put_uint(mbox2);
+            // uart_puts("\r\n");
+
+            /* If mailboxes are full (no ACK on bus), flush so we can retry fresh */
+            if (mbox1 == CAN_TxStatus_NoMailBox || mbox2 == CAN_TxStatus_NoMailBox)
+            {
+                CAN_CancelTransmit(CAN1, 0);
+                CAN_CancelTransmit(CAN1, 1);
+                CAN_CancelTransmit(CAN1, 2);
+            }
+
             send_status_line("TELEM");
         }
     }

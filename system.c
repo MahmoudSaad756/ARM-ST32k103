@@ -1,7 +1,7 @@
 
 #include "stm32f10x.h"
 
-static void SetSysClockTo56(void)
+static void SetSysClockTo72(void)
 {
   __IO uint32_t StartUpCounter = 0, HSEStatus = 0;
 
@@ -34,19 +34,18 @@ static void SetSysClockTo56(void)
     FLASH->ACR &= (uint32_t)((uint32_t)~FLASH_ACR_LATENCY);
     FLASH->ACR |= (uint32_t)FLASH_ACR_LATENCY_2;
 
-    /* HCLK = SYSCLK */
+    /* HCLK = SYSCLK = 72 MHz */
     RCC->CFGR |= (uint32_t)RCC_CFGR_HPRE_DIV1;
 
-    /* PCLK2 = HCLK */
+    /* PCLK2 = HCLK = 72 MHz */
     RCC->CFGR |= (uint32_t)RCC_CFGR_PPRE2_DIV1;
 
-    /* PCLK1 = HCLK */
+    /* PCLK1 = HCLK / 2 = 36 MHz */
     RCC->CFGR |= (uint32_t)RCC_CFGR_PPRE1_DIV2;
 
-
-    /* PLL configuration: PLLCLK = HSE * 7 = 56 MHz */
+    /* PLL configuration: PLLCLK = HSE * 9 = 72 MHz */
     RCC->CFGR &= (uint32_t)((uint32_t)~(RCC_CFGR_PLLSRC | RCC_CFGR_PLLXTPRE | RCC_CFGR_PLLMULL));
-    RCC->CFGR |= (uint32_t)(RCC_CFGR_PLLSRC_HSE | RCC_CFGR_PLLMULL7);
+    RCC->CFGR |= (uint32_t)(RCC_CFGR_PLLSRC_HSE | RCC_CFGR_PLLMULL9);
 
     /* Enable PLL */
     RCC->CR |= RCC_CR_PLLON;
@@ -96,7 +95,7 @@ void SystemInit (void)
 
   /* Configure the System clock frequency, HCLK, PCLK2 and PCLK1 prescalers */
   /* Configure the Flash Latency cycles and enable prefetch buffer */
-  SetSysClockTo56();
+  SetSysClockTo72();
 
 
 }

@@ -22,7 +22,7 @@ void delay_init()
 	{
 		SysTick->CTRL &= SysTick_CLKSource_HCLK_Div8;
 	}
-    fac_us=56000000/8000000;						//SYSCLK/8
+    fac_us=72000000/8000000;						//SYSCLK/8
 	fac_ms=(u16)fac_us*1000;
 }
 
