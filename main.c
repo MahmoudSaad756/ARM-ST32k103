@@ -821,15 +821,19 @@ int main(void)
     can1_txMasage1.IDE = CAN_Id_Standard;
     can1_txMasage1.RTR = CAN_RTR_Data;
     can1_txMasage1.DLC = 8;
-    can1_txMasage1.Data[0] = MyStr[0];
-    can1_txMasage1.Data[4] = MyStr[4];
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        can1_txMasage1.Data[i] = (uint8_t)MyStr[i];
+    }
 
     can1_txMasage2.StdId = 0x51;
     can1_txMasage2.IDE = CAN_Id_Standard;
     can1_txMasage2.RTR = CAN_RTR_Data;
     can1_txMasage2.DLC = 8;
-    can1_txMasage2.Data[1] = MyStr[1];
-    can1_txMasage2.Data[5] = MyStr[5];
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        can1_txMasage2.Data[i] = (uint8_t)MyStr[7-i];
+    }
 
     // Initialize CAN in Normal Mode with Filter 0 (Accept-All)
     CAN1_Configuration(CAN_Mode_Normal);
@@ -838,8 +842,8 @@ int main(void)
 
     while (1)
     {
-        // 500 ticks * 10 ms = 5000 ms (5 seconds)
-        for (uint16_t tick = 0; tick < 50; tick++)
+        /* 10 ticks * 10 ms = 100 ms transmission period */
+        for (uint16_t tick = 0; tick < 10; tick++)
         {
             delay_ms(10);
             process_uart_command();
@@ -853,12 +857,6 @@ int main(void)
             uint8_t mbox1 = CAN_Transmit(CAN1, &can1_txMasage1);
             uint8_t mbox2 = CAN_Transmit(CAN1, &can1_txMasage2);
 
-            // uart_puts("TX ID=0x050 MBOX=");
-            // uart_put_uint(mbox1);
-            // uart_puts(" | TX ID=0x051 MBOX=");
-            // uart_put_uint(mbox2);
-            // uart_puts("\r\n");
-
             /* If mailboxes are full (no ACK on bus), flush so we can retry fresh */
             if (mbox1 == CAN_TxStatus_NoMailBox || mbox2 == CAN_TxStatus_NoMailBox)
             {
@@ -866,8 +864,6 @@ int main(void)
                 CAN_CancelTransmit(CAN1, 1);
                 CAN_CancelTransmit(CAN1, 2);
             }
-
-            send_status_line("TELEM");
         }
     }
 }
